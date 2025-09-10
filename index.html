@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OFP NOTAM Extractor</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- pdf.js (no worker bundling needed; we set workerSrc below) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.js" integrity="sha512-uVn1XHcP+W6k1k0V4z8QqS9m3QnPqW3EwX0yF9SxBe0m9w6WlQW5WbqQx7mT7T2Yv9rL0qH8SxJtQw7H7lK3Ww==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <style>
+    .file-drop {
+      @apply border-2 border-dashed rounded-2xl p-8 text-center hover:bg-gray-50 transition;
+    }
+    .badge { @apply inline-flex items-center gap-1 rounded-full px-3 py-1 text-sm bg-gray-100 hover:bg-gray-200 cursor-pointer; }
+    .badge[data-selected="true"] { @apply bg-blue-600 text-white hover:bg-blue-700; }
+    .card { @apply rounded-2xl shadow-sm border p-4 bg-white; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body class="min-h-screen bg-gray-50 text-gray-900">
+  <header class="max-w-5xl mx-auto px-4 py-6">
+    <h1 class="text-2xl md:text-3xl font-bold">OFP NOTAM Extractor</h1>
+    <p class="text-gray-600">Upload any flight plan (OFP) PDF and filter NOTAMs by Departure, Destination, En‑route, and Alternates. All parsing happens <strong>locally</strong> in your browser.</p>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-4 pb-24">
+    <!-- Upload -->
+    <section class="card mb-6">
+      <div id="dropzone" class="file-drop">
+        <input id="fileInput" type="file" accept="application/pdf" class="hidden" />
+        <p class="mb-3">Drag & drop your OFP PDF here, or</p>
+        <button id="browseBtn" class="px-4 py-2 rounded-xl bg-blue-600 text-white hover:bg-blue-700">Browse…</button>
+        <p id="fileName" class="mt-3 text-sm text-gray-500"></p>
+      </div>
+      <div class="mt-4 flex items-center gap-3">
+        <button id="parseBtn" class="px-4 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50" disabled>Extract NOTAMs</button>
+        <div id="spinner" class="hidden animate-spin h-6 w-6 border-2 border-gray-300 border-t-gray-700 rounded-full"></div>
+        <span id="status" class="text-sm text-gray-500"></span>
+      </div>
+    </section>
+
+    <!-- Airport selectors -->
+    <section id="selectors" class="card mb-6 hidden">
+      <h2 class="font-semibold text-lg mb-3">Airports</h2>
+      <div class="grid md:grid-cols-2 gap-4">
+        <div>
+          <h3 class="text-sm font-medium text-gray-700 mb-2">Departure</h3>
+          <div id="chips-departure" class="flex flex-wrap gap-2"></div>
+        </div>
+        <div>
+          <h3 class="text-sm font-medium text-gray-700 mb-2">Destination</h3>
+          <div id="chips-destination" class="flex flex-wrap gap-2"></div>
+        </div>
+        <div>
+          <h3 class="text-sm font-medium text-gray-700 mb-2">En‑route (FIR/NAVAIDs/AD)</h3>
+          <div id="chips-enroute" class="flex flex-wrap gap-2"></div>
+        </div>
+        <div>
+          <h3 class="text-sm font-medium text-gray-700 mb-2">Alternates</h3>
+          <div id="chips-alt" class="flex flex-wrap gap-2"></div>
+        </div>
+      </div>
+      <div class="mt-4 flex items-center gap-3">
+        <input id="addIcao" type="text" placeholder="Add ICAO (e.g., OTHH)" class="px-3 py-2 border rounded-xl" maxlength="4" />
+        <select id="addGroup" class="px-3 py-2 border rounded-xl">
+          <option value="enroute">En‑route</option>
+          <option value="departure">Departure</option>
+          <option value="destination">Destination</option>
+          <option value="alt">Alternate</option>
+        </select>
+        <button id="addBtn" class="px-3 py-2 rounded-xl bg-gray-800 text-white">Add</button>
+        <button id="selectAllBtn" class="ml-auto px-3 py-2 rounded-xl bg-blue-600 text-white">Show selected</button>
+        <button id="exportCsv" class="px-3 py-2 rounded-xl border">Export CSV</button>
+      </div>
+    </section>
+
+    <!-- Results -->
+    <section id="results" class="space-y-4 hidden"></section>
+
+    <!-- Footer note -->
+    <p class="mt-8 text-xs text-gray-500">Tip: If your OFP format changes, adjust the parsing options in <code>parseOFP()</code> below.</p>
+  </main>
+
+<script>
+  // pdf.js worker
+  if (window['pdfjsLib']) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.js';
+  }
+
+  const ui = {
+    fileInput: document.getElementById('fileInput'),
+    browseBtn: document.getElementById('browseBtn'),
+    dropzone: document.getElementById('dropzone'),
+    parseBtn: document.getElementById('parseBtn'),
+    spinner: document.getElementById('spinner'),
+    status: document.getElementById('status'),
+    fileName: document.getElementById('fileName'),
+    selectors: document.getElementById('selectors'),
+    results: document.getElementById('results'),
+    chips: {
+      departure: document.getElementById('chips-departure'),
+      destination: document.getElementById('chips-destination'),
+      enroute: document.getElementById('chips-enroute'),
+      alt: document.getElementById('chips-alt')
+    },
+    addIcao: document.getElementById('addIcao'),
+    addGroup: document.getElementById('addGroup'),
+    addBtn: document.getElementById('addBtn'),
+    selectAllBtn: document.getElementById('selectAllBtn'),
+    exportCsv: document.getElementById('exportCsv')
+  };
+
+  let ofpText = '';
+  let notamIndex = {}; // { ICAO: [{raw, id, datestr}] }
+  let airportGroups = { departure: new Set(), destination: new Set(), enroute: new Set(), alt: new Set() };
+
+  // UI Handlers
+  ui.browseBtn.addEventListener('click', () => ui.fileInput.click());
+  ui.fileInput.addEventListener('change', onFilePicked);
+
+  ['dragenter','dragover'].forEach(evt => ui.dropzone.addEventListener(evt, e=>{ e.preventDefault(); ui.dropzone.classList.add('bg-gray-50'); }));
+  ;['dragleave','drop'].forEach(evt => ui.dropzone.addEventListener(evt, e=>{ e.preventDefault(); ui.dropzone.classList.remove('bg-gray-50'); }));
+  ui.dropzone.addEventListener('drop', (e) => {
+    const f = e.dataTransfer.files[0];
+    if (f && f.type === 'application/pdf') { ui.fileInput.files = e.dataTransfer.files; onFilePicked(); }
+  });
+
+  ui.parseBtn.addEventListener('click', async () => {
+    ui.spinner.classList.remove('hidden');
+    ui.status.textContent = 'Parsing PDF…';
+    try {
+      ofpText = await readPdfText(ui.fileInput.files[0]);
+      const parsed = parseOFP(ofpText);
+      notamIndex = parsed.notams;
+      airportGroups = parsed.groups; // may be enriched
+      buildChips();
+      renderResults(getSelectedAirports());
+      ui.selectors.classList.remove('hidden');
+      ui.results.classList.remove('hidden');
+      ui.status.textContent = `Found ${Object.values(notamIndex).reduce((a,b)=>a+b.length,0)} NOTAMs across ${Object.keys(notamIndex).length} locations.`;
+    } catch (err) {
+      console.error(err);
+      ui.status.textContent = 'Failed to parse PDF. See console.';
+    } finally {
+      ui.spinner.classList.add('hidden');
+    }
+  });
+
+  ui.addBtn.addEventListener('click', () => {
+    const code = (ui.addIcao.value || '').toUpperCase().trim();
+    const grp = ui.addGroup.value;
+    if (!/^([A-Z]{4})$/.test(code)) return alert('Enter a 4‑letter ICAO code');
+    airportGroups[grp].add(code);
+    buildChips();
+    ui.addIcao.value = '';
+  });
+
+  ui.selectAllBtn.addEventListener('click', () => {
+    renderResults(getSelectedAirports());
+  });
+
+  ui.exportCsv.addEventListener('click', () => {
+    const selected = getSelectedAirports();
+    const rows = [['ICAO','NOTAM']];
+    selected.forEach(icao => {
+      (notamIndex[icao]||[]).forEach(n => rows.push([icao, n.raw.replace(/\s+/g,' ').trim()]));
+    });
+    const csv = rows.map(r => r.map(v=>`"${(v||'').replace(/"/g,'""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], {type:'text/csv'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'ofp_notams.csv';
+    a.click();
+  });
+
+  function onFilePicked(){
+    const f = ui.fileInput.files[0];
+    if (!f) return;
+    ui.fileName.textContent = `${f.name} — ${(f.size/1024/1024).toFixed(2)} MB`;
+    ui.parseBtn.disabled = false;
+  }
+
+  async function readPdfText(file){
+    const buf = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({data: buf}).promise;
+    let full = '';
+    for (let p = 1; p <= pdf.numPages; p++){
+      const page = await pdf.getPage(p);
+      const content = await page.getTextContent();
+      const strings = content.items.map(i => i.str);
+      // Preserve line breaks roughly by joining with spaces and injecting \n on big gaps
+      full += strings.join(' ') + `\n\n`;
+    }
+    return normalize(full);
+  }
+
+  function normalize(t){
+    // Unify whitespace, strip extra artifacts
+    return t.replace(/\u00A0/g,' ').replace(/[\t\r]+/g,' ').replace(/ +/g,' ').replace(/\s\s+/g,' ').replace(/\s?\n\s?/g,'\n');
+  }
+
+  function parseOFP(text){
+    const groups = { departure: new Set(), destination: new Set(), enroute: new Set(), alt: new Set() };
+
+    // Try to extract departure/destination from route header e.g. OTHH/KSFO
+    const hdr = text.match(/\b([A-Z]{4})\s*\/?\s*([A-Z]{4})\b[^\n]*A3\d?\w?\b/); // loose pattern around header line
+    if (hdr){ groups.departure.add(hdr[1]); groups.destination.add(hdr[2]); }
+
+    // Alternates: look for a block starting with DEST ALTN or ALTN
+    const altBlock = text.match(/DEST\s+ALTN[\s\S]{0,800}?\n([\s\S]{0,600}?)(?:\n\*\*\*|\n\n|\nGRND|\nOTHH|\nKSFO|$)/i);
+    if (altBlock){
+      const icaos = Array.from(new Set((altBlock[0].match(/\b[A-Z]{4}\b/g) || []).filter(c => !['DEST','ALTN'].includes(c))));
+      icaos.forEach(c => groups.alt.add(c));
+    }
+
+    // Derive a candidate NOTAM section: look for the first occurrence of NOTAM/NOTAMS and take a large slice
+    const idx = text.search(/\bNOTAMS?\b/i);
+    let notamSlice = '';
+    if (idx !== -1){
+      notamSlice = text.slice(idx, idx + 200000); // generous slice
+    } else {
+      // Some OFPs title it "NOTAM BRIEFING" or similar
+      const altIdx = text.search(/NOTAM\s+BRIEF|AERODROME\s+NOTAM|ENROUTE\s+NOTAM/i);
+      if (altIdx !== -1) notamSlice = text.slice(altIdx, altIdx + 200000);
+    }
+
+    const notams = {};
+    if (notamSlice){
+      // Split into individual NOTAM-like items. A common pattern starts with 4-letter ICAO + whitespace + alphanumeric NOTAM id
+      const items = splitNotams(notamSlice);
+      items.forEach(raw => {
+        const icao = (raw.match(/\b([A-Z]{4})\b/)||[])[1];
+        if (!icao) return;
+        if (!notams[icao]) notams[icao] = [];
+        notams[icao].push({ raw: raw.trim() });
+      });
+    }
+
+    // Enrich groups from actually found NOTAM ICAOs
+    Object.keys(notams).forEach(code => {
+      if (![...groups.departure, ...groups.destination, ...groups.alt].includes(code)){
+        groups.enroute.add(code);
+      }
+    });
+
+    return { notams, groups };
+  }
+
+  function splitNotams(block){
+    // Heuristic splitter: many NOTAMs start with ICAO + space + NOTAM number like A1234/25 or (A1234/25)
+    // We'll split on positions where a new ICAO appears followed by A/B/C... NOTAM id
+    const re = /(\n|\A)([A-Z]{4})\s*(?:\(|\s)?([A-Z])\d{3,4}\/\d{2}[^\n]*/g;
+    let indices = [];
+    let m;
+    while ((m = re.exec(block)) !== null){ indices.push(m.index + (m[1] ? m[1].length : 0)); }
+    indices.push(block.length);
+    const chunks = [];
+    for (let i=0; i<indices.length-1; i++){
+      const start = indices[i];
+      const end = indices[i+1];
+      const chunk = block.slice(start, end).trim();
+      if (chunk) chunks.push(chunk);
+    }
+
+    // Fallback: if nothing matched, try splitting by ICAO lines alone
+    if (!chunks.length){
+      const re2 = /(\n|\A)([A-Z]{4})\b/g; indices = []; let mm;
+      while ((mm = re2.exec(block)) !== null){ indices.push(mm.index + (mm[1] ? mm[1].length : 0)); }
+      indices.push(block.length);
+      for (let i=0;i<indices.length-1;i++){ const c = block.slice(indices[i], indices[i+1]).trim(); if (c) chunks.push(c); }
+    }
+
+    return chunks;
+  }
+
+  function buildChips(){
+    for (const key of Object.keys(ui.chips)){
+      ui.chips[key].innerHTML = '';
+      const set = airportGroups[key];
+      const arr = Array.from(set).sort();
+      if (!arr.length) ui.chips[key].innerHTML = '<span class="text-xs text-gray-500">(none)</span>';
+      arr.forEach(code => ui.chips[key].appendChild(makeChip(code, key)));
+    }
+  }
+
+  function makeChip(code, group){
+    const el = document.createElement('button');
+    el.className = 'badge';
+    el.textContent = code;
+    el.dataset.selected = 'true';
+    el.title = `Toggle ${code}`;
+    el.addEventListener('click', ()=>{
+      el.dataset.selected = (el.dataset.selected === 'true') ? 'false' : 'true';
+    });
+    return el;
+  }
+
+  function getSelectedAirports(){
+    const selected = new Set();
+    Object.values(ui.chips).forEach(container => {
+      container.querySelectorAll('.badge').forEach(b => { if (b.dataset.selected === 'true') selected.add(b.textContent.trim()); });
+    });
+    return Array.from(selected);
+  }
+
+  function renderResults(airportList){
+    ui.results.innerHTML = '';
+    if (!airportList.length) { ui.results.innerHTML = '<div class="card">Select one or more airports above.</div>'; return; }
+
+    airportList.sort().forEach(icao => {
+      const list = (notamIndex[icao] || []);
+      const card = document.createElement('div');
+      card.className = 'card';
+      const h = document.createElement('h3'); h.className = 'font-semibold mb-2'; h.textContent = `${icao} — ${list.length} NOTAM${list.length!==1?'s':''}`;
+      card.appendChild(h);
+      if (!list.length){
+        const p = document.createElement('p'); p.className = 'text-sm text-gray-500'; p.textContent = 'No NOTAMs found in this OFP for this location.'; card.appendChild(p);
+      } else {
+        const ul = document.createElement('ul'); ul.className = 'space-y-2';
+        list.forEach(n => {
+          const li = document.createElement('li'); li.className = 'border rounded-xl p-3 bg-gray-50';
+          li.textContent = n.raw.replace(/\s+/g,' ').trim();
+          ul.appendChild(li);
+        });
+        card.appendChild(ul);
+      }
+      ui.results.appendChild(card);
+    });
+  }
+</script>
+</body>
+</html>
